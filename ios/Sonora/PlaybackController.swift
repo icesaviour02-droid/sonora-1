@@ -607,8 +607,9 @@ final class PlaybackController {
     /// Activate the audio session on its serial actor; a pause/track change cancels only the playback intent.
     private func startAudio() {
         wantsToPlay = true
-        guard !audioEffects.isPreparing else { isLoading = true; return }
+        guard !audioEffects.isPreparing else { isLoading = true; publishNowPlaying(); return }
         isLoading = true
+        publishNowPlaying()
         audioActivationTask?.cancel()
         audioActivationID = UUID()
         let token = audioActivationID
@@ -769,8 +770,17 @@ final class PlaybackController {
 
     func previous() {
         guard let index = currentQueueIndex else { return }
-        if elapsed > 3 || index == 0 { seek(to: 0) }
-        else if let prior = queueItems.prefix(index).last(where: { canPlay($0.track) }) { selectQueueItem(prior.id) }
+        if elapsed > 3 {
+            seek(to: 0)
+        } else if let prior = queueItems.prefix(index).last(where: { canPlay($0.track) }) {
+            selectQueueItem(prior.id)
+        } else if repeatMode == .all,
+                  let wrapped = queueItems.last(where: { canPlay($0.track) }),
+                  wrapped.id != currentQueueID {
+            selectQueueItem(wrapped.id)
+        } else {
+            seek(to: 0)
+        }
     }
 
     func toggleShuffle() {

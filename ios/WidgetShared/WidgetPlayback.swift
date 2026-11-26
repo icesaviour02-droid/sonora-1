@@ -9,17 +9,40 @@ struct WidgetPlayback: Codable, Equatable {
 
     var title: String
     var artist: String
+    var album: String?
     var playing: Bool
     var artwork: Data?
+    var tintRed: Double?
+    var tintGreen: Double?
+    var tintBlue: Double?
 
     static var stateURL: URL? {
-        let bundle = Bundle.main.bundleIdentifier ?? ""
-        let appID = bundle.hasSuffix(extensionSuffix) ? String(bundle.dropLast(extensionSuffix.count)) : bundle
         let files = FileManager.default
-        // iLoader assigns group.<re-signed app ID> to the app and its extensions.
-        let container = files.containerURL(forSecurityApplicationGroupIdentifier: "group." + appID)
-            ?? files.containerURL(forSecurityApplicationGroupIdentifier: defaultGroup)
-        return container?.appendingPathComponent("now-playing-widget.json")
+        let bundle = Bundle.main.bundleIdentifier ?? ""
+        for groupID in appGroupCandidates(for: bundle) {
+            if let container = files.containerURL(forSecurityApplicationGroupIdentifier: groupID) {
+                return container.appendingPathComponent("now-playing-widget.json")
+            }
+        }
+        return nil
+    }
+
+    /// Resolves App Group identifiers across Xcode, iLoader, and SideStore bundle-ID rewrites.
+    private static func appGroupCandidates(for bundle: String) -> [String] {
+        var candidates: [String] = []
+        if !bundle.isEmpty {
+            // Handles `<appID>.widgets`, `<appID>.widgets.<team>`, and `<appID>.<team>.widgets`.
+            let stripped = bundle.replacingOccurrences(of: extensionSuffix, with: "")
+            candidates.append("group." + stripped)
+            let parts = stripped.split(separator: ".")
+            if parts.count > 4 {
+                candidates.append("group." + parts.dropLast().joined(separator: "."))
+            }
+        }
+        if !candidates.contains(defaultGroup) {
+            candidates.append(defaultGroup)
+        }
+        return candidates
     }
 
     static func read() -> Self? {

@@ -594,7 +594,7 @@
 				"INFOPLIST_FILE" = "Widgets/Info.plist";
 				"GENERATE_INFOPLIST_FILE" = "NO";
 				"MARKETING_VERSION" = "0.3.0";
-				"CURRENT_PROJECT_VERSION" = "27";
+				"CURRENT_PROJECT_VERSION" = "28";
 				"TARGETED_DEVICE_FAMILY" = "1";
 				"SUPPORTED_PLATFORMS" = "iphoneos iphonesimulator";
 				"APPLICATION_EXTENSION_API_ONLY" = "YES";
@@ -649,7 +649,7 @@
 				"INFOPLIST_FILE" = "Widgets/Info.plist";
 				"GENERATE_INFOPLIST_FILE" = "NO";
 				"MARKETING_VERSION" = "0.3.0";
-				"CURRENT_PROJECT_VERSION" = "27";
+				"CURRENT_PROJECT_VERSION" = "28";
 				"TARGETED_DEVICE_FAMILY" = "1";
 				"SUPPORTED_PLATFORMS" = "iphoneos iphonesimulator";
 				"APPLICATION_EXTENSION_API_ONLY" = "YES";

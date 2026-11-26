@@ -36,6 +36,8 @@ struct SonoraApp: App {
         WidgetPlayer.library = library
         WidgetPlayer.downloads = downloads
         WidgetPlayer.playback = playback
+        WidgetPlayer.account = account
+        WidgetPlayer.poTokenMinter = poTokenMinter
     }
 
     var body: some Scene {
