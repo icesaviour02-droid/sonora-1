@@ -126,19 +126,22 @@ private struct PlaybackWidgetView: View {
     }
 
     private func audioBadge(size: CGFloat, iconSize: CGFloat) -> some View {
-        let playing = playback?.playing == true
-        return ZStack {
-            Circle()
-                .fill(Color.white.opacity(renderingMode == .fullColor ? 0.16 : 0.12))
-                .overlay {
-                    Circle().strokeBorder(Color.white.opacity(0.10), lineWidth: 0.5)
-                }
-            Image(systemName: playing ? "waveform" : "music.note")
-                .font(.system(size: iconSize, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.92))
+        Button(intent: WidgetAirPlayIntent()) {
+            ZStack {
+                Circle()
+                    .fill(Color.white.opacity(renderingMode == .fullColor ? 0.16 : 0.12))
+                    .overlay {
+                        Circle().strokeBorder(Color.white.opacity(0.10), lineWidth: 0.5)
+                    }
+                Image(systemName: playback?.routeSymbol ?? "airplayaudio")
+                    .font(.system(size: iconSize, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.92))
+            }
+            .frame(width: size, height: size)
+            .contentShape(Circle())
         }
-        .frame(width: size, height: size)
-        .accessibilityHidden(true)
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(playback?.routeName ?? String(localized: "ios-now-playing")))
     }
 
     private func metadata(titleSize: CGFloat, artistSize: CGFloat, titleLines: Int, showAlbum: Bool) -> some View {
@@ -198,8 +201,7 @@ private struct PlaybackWidgetView: View {
     }
 
     private func controls(skipSize: CGFloat, playSize: CGFloat, height: CGFloat) -> some View {
-        let disabled = playback == nil
-        return HStack(spacing: 0) {
+        HStack(spacing: 0) {
             control(.previous, symbol: "backward.fill", size: skipSize, height: height, label: "ios-previous")
             control(
                 .toggle,
@@ -211,8 +213,7 @@ private struct PlaybackWidgetView: View {
             control(.next, symbol: "forward.fill", size: skipSize, height: height, label: "ios-next")
         }
         .frame(maxWidth: .infinity)
-        .opacity(disabled ? 0.38 : 1)
-        .disabled(disabled)
+        .opacity(playback == nil ? 0.85 : 1)
     }
 
     private func control(

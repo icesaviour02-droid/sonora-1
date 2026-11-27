@@ -95,7 +95,7 @@ enum NativeProvider {
         let diagnostics: [String: Bool]?
     }
 
-    struct Song: Decodable {
+    struct Song: Codable {
         let id: String
         let title: String
         let artist: String
@@ -130,7 +130,7 @@ enum NativeProvider {
         }
     }
 
-    struct AlbumPayload: Decodable {
+    struct AlbumPayload: Codable {
         let id: String
         let title: String
         let artist: String
@@ -152,7 +152,7 @@ enum NativeProvider {
         }
     }
 
-    struct ArtistPayload: Decodable {
+    struct ArtistPayload: Codable {
         let id: String
         let name: String
         let artwork_url: URL?
@@ -162,7 +162,7 @@ enum NativeProvider {
         }
     }
 
-    struct PlaylistPayload: Decodable {
+    struct PlaylistPayload: Codable {
         let id: String
         let title: String
         let author: String
@@ -240,7 +240,7 @@ enum NativeProvider {
         let artists: [ArtistPayload]
     }
 
-    struct AlbumDetailPayload: Decodable {
+    struct AlbumDetailPayload: Codable {
         let id: String
         let title: String
         let artist: String
@@ -250,7 +250,7 @@ enum NativeProvider {
         let tracks: [Song]
     }
 
-    struct ArtistDetailPayload: Decodable {
+    struct ArtistDetailPayload: Codable {
         let id: String
         let name: String
         let description: String?
@@ -263,7 +263,7 @@ enum NativeProvider {
         let related: [ArtistPayload]
     }
 
-    struct PlaylistDetailPayload: Decodable {
+    struct PlaylistDetailPayload: Codable {
         let id: String
         let title: String
         let author: String
@@ -276,7 +276,7 @@ enum NativeProvider {
         let tracks: [Song]
     }
 
-    struct LibraryContentPayload: Decodable {
+    struct LibraryContentPayload: Codable {
         let liked_songs: [Song]
         let albums: [AlbumPayload]
         let playlists: [PlaylistPayload]
@@ -642,6 +642,13 @@ final class YouTubeSearch {
 /// Coordinates YouTube Music home shelves, genres, and signed-in library collections (liked songs, albums, playlists, artists).
 @MainActor @Observable
 final class CatalogStore {
+    private struct PersistedLibrary: Codable {
+        let likedSongs: [MusicTrack]
+        let savedAlbums: [CatalogAlbum]
+        let savedPlaylists: [CatalogPlaylist]
+        let savedArtists: [CatalogArtist]
+    }
+
     private(set) var homeSections: [HomeShelfSection] = []
     private(set) var genres: [GenreCategory] = []
     private(set) var likedSongs: [MusicTrack] = []
@@ -652,11 +659,39 @@ final class CatalogStore {
     private(set) var isLoadingLibrary = false
     var homeError: String?
     var libraryError: String?
+    @ObservationIgnored weak var downloads: DownloadsStore?
     @ObservationIgnored private var homeTask: Task<Void, Never>?
     @ObservationIgnored private var libraryTask: Task<Void, Never>?
     @ObservationIgnored private var playlistTask: Task<Void, Never>?
+    @ObservationIgnored private var playlistSyncTask: Task<Void, Never>?
     @ObservationIgnored private var trackMutationTasks: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var playlistDetails: [String: NativeProvider.PlaylistDetailPayload] = [:]
+    @ObservationIgnored private var albumDetails: [String: NativeProvider.AlbumDetailPayload] = [:]
     private(set) var isCreatingPlaylist = false
+
+    private static var stateRoot: URL {
+        URL.applicationSupportDirectory.appendingPathComponent("State", isDirectory: true)
+    }
+    private var libraryCacheURL: URL { Self.stateRoot.appendingPathComponent("catalog-library.json") }
+    private var playlistCacheURL: URL { Self.stateRoot.appendingPathComponent("catalog-playlists.json") }
+    private var albumCacheURL: URL { Self.stateRoot.appendingPathComponent("catalog-albums.json") }
+
+    init() {
+        restoreCache()
+    }
+
+    func cachedPlaylist(_ id: String) -> NativeProvider.PlaylistDetailPayload? { playlistDetails[id] }
+    func cachedAlbum(_ id: String) -> NativeProvider.AlbumDetailPayload? { albumDetails[id] }
+
+    func cachePlaylist(_ detail: NativeProvider.PlaylistDetailPayload) {
+        playlistDetails[detail.id] = detail
+        persistPlaylistsCache()
+    }
+
+    func cacheAlbum(_ detail: NativeProvider.AlbumDetailPayload) {
+        albumDetails[detail.id] = detail
+        persistAlbumsCache()
+    }
 
     func loadHome(force: Bool = false) {
         if !force && (!homeSections.isEmpty || isLoadingHome) { return }
@@ -683,6 +718,11 @@ final class CatalogStore {
     }
 
     func loadLibrary(isSignedIn: Bool) {
+        if downloads?.isOffline == true {
+            isLoadingLibrary = false
+            libraryError = nil
+            return
+        }
         guard isSignedIn else {
             clearLibrary()
             return
@@ -699,12 +739,51 @@ final class CatalogStore {
                 self.savedAlbums = payload.albums.map(\.album)
                 self.savedPlaylists = payload.playlists.map(\.playlist)
                 self.savedArtists = payload.artists.map(\.artist)
+                self.persistLibraryCache()
                 self.isLoadingLibrary = false
+                self.syncAccountPlaylistsToDevice(self.savedPlaylists)
             } catch is CancellationError {
             } catch {
                 guard let self else { return }
-                self.libraryError = (error as? ProviderError)?.errorDescription ?? String(localized: "ios-provider-error")
+                if self.downloads?.isOffline != true {
+                    self.libraryError = (error as? ProviderError)?.errorDescription ?? String(localized: "ios-provider-error")
+                }
                 self.isLoadingLibrary = false
+            }
+        }
+    }
+
+    /// Loads account playlists onto the phone and downloads their songs when online.
+    private func syncAccountPlaylistsToDevice(_ playlists: [CatalogPlaylist]) {
+        playlistSyncTask?.cancel()
+        guard !playlists.isEmpty, downloads?.isOffline != true else { return }
+        playlistSyncTask = Task { [weak self] in
+            for playlist in playlists {
+                guard let self, !Task.isCancelled, self.downloads?.isOffline != true else { return }
+                do {
+                    let detail = try await NativeProvider.playlist(playlistID: playlist.id)
+                    guard !Task.isCancelled else { return }
+                    self.cachePlaylist(detail)
+                    self.downloads?.syncAccountPlaylist(
+                        id: playlist.id,
+                        title: detail.title,
+                        author: detail.author,
+                        artwork: detail.artwork_url ?? playlist.artworkURL,
+                        tracks: detail.tracks.map(\.track)
+                    )
+                } catch is CancellationError {
+                    return
+                } catch {
+                    if let cached = self.playlistDetails[playlist.id] {
+                        self.downloads?.syncAccountPlaylist(
+                            id: playlist.id,
+                            title: cached.title,
+                            author: cached.author,
+                            artwork: cached.artwork_url ?? playlist.artworkURL,
+                            tracks: cached.tracks.map(\.track)
+                        )
+                    }
+                }
             }
         }
     }
@@ -750,14 +829,63 @@ final class CatalogStore {
         trackMutationTasks.values.forEach { $0.cancel() }; trackMutationTasks.removeAll()
         playlistTask?.cancel()
         playlistTask = nil
+        playlistSyncTask?.cancel()
+        playlistSyncTask = nil
         isCreatingPlaylist = false
         libraryTask?.cancel()
         likedSongs = []
         savedAlbums = []
         savedPlaylists = []
         savedArtists = []
+        playlistDetails = [:]
+        albumDetails = [:]
         libraryError = nil
         isLoadingLibrary = false
+        try? FileManager.default.removeItem(at: libraryCacheURL)
+        try? FileManager.default.removeItem(at: playlistCacheURL)
+        try? FileManager.default.removeItem(at: albumCacheURL)
+    }
+
+    private func restoreCache() {
+        let decoder = JSONDecoder()
+        if let data = try? Data(contentsOf: libraryCacheURL),
+           let snapshot = try? decoder.decode(PersistedLibrary.self, from: data) {
+            likedSongs = snapshot.likedSongs
+            savedAlbums = snapshot.savedAlbums
+            savedPlaylists = snapshot.savedPlaylists
+            savedArtists = snapshot.savedArtists
+        }
+        if let data = try? Data(contentsOf: playlistCacheURL),
+           let cached = try? decoder.decode([String: NativeProvider.PlaylistDetailPayload].self, from: data) {
+            playlistDetails = cached
+        }
+        if let data = try? Data(contentsOf: albumCacheURL),
+           let cached = try? decoder.decode([String: NativeProvider.AlbumDetailPayload].self, from: data) {
+            albumDetails = cached
+        }
+    }
+
+    private func persistLibraryCache() {
+        try? FileManager.default.createDirectory(at: Self.stateRoot, withIntermediateDirectories: true)
+        let snapshot = PersistedLibrary(likedSongs: likedSongs, savedAlbums: savedAlbums,
+            savedPlaylists: savedPlaylists, savedArtists: savedArtists)
+        if let data = try? JSONEncoder().encode(snapshot) {
+            try? data.write(to: libraryCacheURL, options: .atomic)
+        }
+    }
+
+    private func persistPlaylistsCache() {
+        try? FileManager.default.createDirectory(at: Self.stateRoot, withIntermediateDirectories: true)
+        if let data = try? JSONEncoder().encode(playlistDetails) {
+            try? data.write(to: playlistCacheURL, options: .atomic)
+        }
+    }
+
+    private func persistAlbumsCache() {
+        try? FileManager.default.createDirectory(at: Self.stateRoot, withIntermediateDirectories: true)
+        if let data = try? JSONEncoder().encode(albumDetails) {
+            try? data.write(to: albumCacheURL, options: .atomic)
+        }
     }
 
     func isLiked(_ track: MusicTrack) -> Bool {
@@ -776,6 +904,7 @@ final class CatalogStore {
             updated.liked = true
             likedSongs.insert(updated, at: 0)
         }
+        persistLibraryCache()
         Task {
             try? await NativeProvider.rateTrack(videoID: videoID, liked: target)
         }

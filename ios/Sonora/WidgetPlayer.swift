@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreImage
 import CoreImage.CIFilterBuiltins
 import Foundation
@@ -8,36 +9,76 @@ import WidgetKit
 @MainActor enum WidgetPlayer {
     static weak var playback: PlaybackController?
     static weak var library: LibraryStore?
+    static weak var localLibrary: LocalLibraryStore?
     static weak var downloads: DownloadsStore?
     static weak var account: AccountStore?
+    static weak var catalog: CatalogStore?
     static weak var poTokenMinter: PoTokenMinter?
+    static var routePickerRequested = false
 
-    private static let stateURL = WidgetPlayback.stateURL
     private static var previous: WidgetPlayback?
     private static weak var artwork: UIImage?
     private static var artworkData: Data?
     private static var artworkTint: (Double, Double, Double)?
 
+    private static var activePlayback: PlaybackController { playback ?? AppServices.shared.playback }
+    private static var activeLibrary: LibraryStore { library ?? AppServices.shared.library }
+    private static var activeLocalLibrary: LocalLibraryStore { localLibrary ?? AppServices.shared.localLibrary }
+    private static var activeDownloads: DownloadsStore { downloads ?? AppServices.shared.downloads }
+    private static var activeAccount: AccountStore { account ?? AppServices.shared.account }
+    private static var activeCatalog: CatalogStore { catalog ?? AppServices.shared.catalog }
+    private static var activePoTokenMinter: PoTokenMinter { poTokenMinter ?? AppServices.shared.poTokenMinter }
+
+    static func presentRoutePicker() {
+        routePickerRequested = true
+        NotificationCenter.default.post(name: .sonoraPresentRoutePicker, object: nil)
+    }
+
     static func perform(_ action: WidgetTransport) async throws {
-        guard let playback, let library, let downloads else { throw CocoaError(.featureUnsupported) }
-        poTokenMinter?.start()
+        let playback = activePlayback
+        let library = activeLibrary
+        let localLibrary = activeLocalLibrary
+        let downloads = activeDownloads
+        let account = activeAccount
+        let catalog = activeCatalog
+
+        activePoTokenMinter.start()
         await downloads.waitForRestoration()
         if !library.isLoaded { await library.load() }
-        if let account, account.name == nil { await account.restore() }
+        if !localLibrary.isLoaded { await localLibrary.load() }
+        if !downloads.isOffline && account.name == nil { await account.restore() }
 
         var seen = Set<String>()
-        let combined = (library.tracks + downloads.completedTracks).filter { seen.insert($0.id).inserted }
+        let combined = (library.tracks + downloads.completedTracks + catalog.likedSongs).filter {
+            seen.insert($0.id).inserted
+        }
         if library.isLoaded || !combined.isEmpty {
             playback.synchronizeLibrary(with: combined)
         }
-        guard playback.current != nil else { return }
 
         let priorTrackID = playback.current?.id
-        switch action {
-        case .previous: playback.previous()
-        case .toggle: playback.toggle()
-        case .next: playback.next()
+        if playback.current == nil {
+            let playable = combined.filter { track in
+                track.available != false && (track.youtubeID == nil || !downloads.isOffline || downloads.fileURL(for: track.id) != nil)
+            }
+            guard let first = playable.first else {
+                publish(track: nil, playing: false, image: nil)
+                return
+            }
+            playback.play(first, in: playable, autoplay: true)
+        } else {
+            switch action {
+            case .previous: playback.previous()
+            case .toggle: playback.toggle()
+            case .next: playback.next()
+            }
         }
+
+        publish(
+            track: playback.current,
+            playing: playback.sessionWantsPlayback,
+            image: playback.current == nil ? nil : playback.currentArtwork
+        )
 
         // Let async AVAudioSession activation, stream resolution, and cover loading settle on cold wake.
         for _ in 0..<30 {
@@ -59,19 +100,35 @@ import WidgetKit
 
     /// Cache the small cover and adaptive tint so repeated progress updates do no image work or disk writes.
     static func publish(track: MusicTrack?, playing: Bool, image: UIImage?) {
-        guard let url = stateURL else { return }
-        if let image, artwork !== image {
-            artwork = image
-            artworkData = thumbnail(image)
-            artworkTint = sampleTint(from: image)
-        } else if image == nil {
+        var resolvedImage = image
+        if resolvedImage == nil, let track {
+            if previous?.trackID == track.id, let existing = artwork {
+                resolvedImage = existing
+            } else if let url = track.displayArtworkURL, url.isFileURL,
+                      let data = try? Data(contentsOf: url),
+                      let localImage = UIImage(data: data) {
+                resolvedImage = localImage
+            }
+        }
+
+        if let resolvedImage, artwork !== resolvedImage {
+            artwork = resolvedImage
+            artworkData = thumbnail(resolvedImage)
+            artworkTint = sampleTint(from: resolvedImage)
+        } else if track == nil {
+            artwork = nil
+            artworkData = nil
+            artworkTint = nil
+        } else if resolvedImage == nil, previous?.trackID != track?.id {
             artwork = nil
             artworkData = nil
             artworkTint = nil
         }
 
+        let route = currentAudioRoute()
         let state = track.map {
             WidgetPlayback(
+                trackID: $0.id,
                 title: $0.title,
                 artist: $0.artist,
                 album: $0.albumTitle,
@@ -79,21 +136,31 @@ import WidgetKit
                 artwork: artworkData,
                 tintRed: artworkTint?.0,
                 tintGreen: artworkTint?.1,
-                tintBlue: artworkTint?.2
+                tintBlue: artworkTint?.2,
+                routeSymbol: route.symbol,
+                routeName: route.name,
+                updatedAt: nil
             )
         }
-        guard state != previous || (state == nil && FileManager.default.fileExists(atPath: url.path)) else { return }
-        do {
-            if let state {
-                try JSONEncoder().encode(state).write(to: url, options: .atomic)
-            } else if FileManager.default.fileExists(atPath: url.path) {
-                try FileManager.default.removeItem(at: url)
-            }
+        guard state != previous || (state == nil && WidgetPlayback.read() != nil) else { return }
+        if WidgetPlayback.write(state) {
             previous = state
             WidgetCenter.shared.reloadTimelines(ofKind: WidgetPlayback.kind)
-        } catch {
-            // Leave the last valid snapshot in place when the shared container is temporarily unavailable.
+            WidgetCenter.shared.reloadAllTimelines()
         }
+    }
+
+    private static func currentAudioRoute() -> (symbol: String, name: String?) {
+        let output = AVAudioSession.sharedInstance().currentRoute.outputs.first
+        guard let output else { return ("airplayaudio", nil) }
+        let symbol: String
+        switch output.portType {
+        case .airPlay: symbol = "airplayaudio"
+        case .bluetoothA2DP, .bluetoothHFP, .bluetoothLE, .headphones, .usbAudio: symbol = "headphones"
+        case .carAudio: symbol = "car.fill"
+        default: symbol = "speaker.wave.2.fill"
+        }
+        return (symbol, output.portName)
     }
 
     private static func thumbnail(_ image: UIImage) -> Data? {

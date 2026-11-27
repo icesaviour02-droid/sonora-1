@@ -4,8 +4,18 @@ import SwiftUI
 struct DownloadsView: View {
     @Namespace private var coverTransition
     @Environment(DownloadsStore.self) private var downloads
+    @Environment(CatalogStore.self) private var catalog
+    @Environment(LocalLibraryStore.self) private var local
+    @Environment(LibraryStore.self) private var library
     @State private var selectedRecent: MusicTrack?
     private var tracks: [MusicTrack] { downloads.completedTracks }
+    private var downloadedLikedSongs: [MusicTrack] {
+        catalog.likedSongs.filter { downloads.fileURL(for: $0.id) != nil }
+    }
+    private var availableLocalTracks: [MusicTrack] {
+        var seen = Set<String>()
+        return (library.tracks + downloads.completedTracks).filter { seen.insert($0.id).inserted }
+    }
     private var pending: [DownloadEntry] { downloads.entries.filter { $0.state != .downloaded } }
     private var recentCollections: [MusicTrack] {
         var seen = Set<String>()
@@ -50,6 +60,59 @@ struct DownloadsView: View {
                     NavigationLink { DownloadedSongsView() } label: { Label("ios-songs", systemImage: "music.note") }.accessibilityIdentifier("download-songs")
                 }.libraryCategoryRow().listSectionSeparator(.hidden, edges: .top)
             }
+            if !tracks.isEmpty {
+                Section("ios-downloaded-library") {
+                    NavigationLink {
+                        DownloadedCollectionView(
+                            title: String(localized: "ios-downloaded-library"),
+                            subtitle: String(localized: "ios-songs"),
+                            artwork: tracks.first { $0.displayArtworkURL != nil }?.displayArtworkURL,
+                            trackIDs: tracks.map(\.id)
+                        )
+                    } label: {
+                        DownloadedCollectionLabel(
+                            title: String(localized: "ios-downloaded-library"),
+                            subtitle: String(localized: "ios-songs"),
+                            artwork: tracks.first { $0.displayArtworkURL != nil }?.displayArtworkURL
+                        )
+                    }
+                    if !downloadedLikedSongs.isEmpty {
+                        NavigationLink {
+                            DownloadedCollectionView(
+                                title: String(localized: "ios-liked-songs"),
+                                subtitle: String(localized: "ios-downloaded"),
+                                artwork: downloadedLikedSongs.first { $0.displayArtworkURL != nil }?.displayArtworkURL,
+                                trackIDs: downloadedLikedSongs.map(\.id)
+                            )
+                        } label: {
+                            DownloadedCollectionLabel(
+                                title: String(localized: "ios-liked-songs"),
+                                subtitle: String(localized: "ios-downloaded"),
+                                artwork: downloadedLikedSongs.first { $0.displayArtworkURL != nil }?.displayArtworkURL
+                            )
+                        }
+                    }
+                    ForEach(downloads.playlists.filter { !downloads.tracks(in: $0).isEmpty }) { playlist in
+                        NavigationLink {
+                            DownloadedCollectionView(title: playlist.title, subtitle: playlist.author,
+                                artwork: playlist.artworkURL, trackIDs: playlist.trackIDs)
+                        } label: {
+                            DownloadedCollectionLabel(title: playlist.title, subtitle: playlist.author, artwork: playlist.artworkURL)
+                        }
+                    }
+                }
+            }
+            if !local.playlists.isEmpty {
+                Section("ios-on-my-iphone") {
+                    ForEach(local.playlists) { playlist in
+                        NavigationLink {
+                            LocalPlaylistView(playlistID: playlist.id)
+                        } label: {
+                            LocalPlaylistLabel(playlist: playlist, tracks: playlist.tracks(in: availableLocalTracks))
+                        }
+                    }
+                }
+            }
             if !pending.isEmpty {
                 Section("ios-downloading") {
                     ForEach(pending) { entry in DownloadTransferRow(entry: entry) }
@@ -85,7 +148,7 @@ struct DownloadsView: View {
         }
         .overlay {
             if downloads.isRestoring { ProgressView("ios-restoring-downloads") }
-            else if downloads.entries.isEmpty {
+            else if downloads.entries.isEmpty && local.playlists.isEmpty {
                 ContentUnavailableView("ios-downloads-empty", systemImage: "arrow.down.circle",
                     description: Text("ios-downloads-description"))
             }
@@ -266,24 +329,124 @@ struct DownloadedArtistsView: View {
 struct DownloadedPlaylistsView: View {
     @Namespace private var coverTransition
     @Environment(DownloadsStore.self) private var downloads
+    @Environment(CatalogStore.self) private var catalog
+    @Environment(LocalLibraryStore.self) private var local
+    @Environment(LibraryStore.self) private var library
     @AppStorage("sonora.downloaded-playlists.grid") private var grid = true
     @State private var query = ""
+    private var completed: [MusicTrack] { downloads.completedTracks }
+    private var downloadedLikedSongs: [MusicTrack] {
+        catalog.likedSongs.filter { downloads.fileURL(for: $0.id) != nil }
+    }
+    private var availableLocalTracks: [MusicTrack] {
+        var seen = Set<String>()
+        return (library.tracks + completed).filter { seen.insert($0.id).inserted }
+    }
     private var playlists: [DownloadedPlaylist] {
         downloads.playlists.filter { !downloads.tracks(in: $0).isEmpty && MusicSearch.matches(query, $0.title, $0.author) }
             .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
+    private var filteredLocal: [LocalPlaylist] {
+        local.playlists.filter { MusicSearch.matches(query, $0.title) }
+    }
+    private var showDownloadedLibrary: Bool {
+        !completed.isEmpty && (query.isEmpty || MusicSearch.matches(query, String(localized: "ios-downloaded-library")))
+    }
+    private var showLikedPlaylist: Bool {
+        !downloadedLikedSongs.isEmpty && (query.isEmpty || MusicSearch.matches(query, String(localized: "ios-liked-songs")))
+    }
+
     var body: some View {
         List {
-            if grid { CollectionGridRows(playlists) { playlist in playlistLink(playlist) } }
-            else { ForEach(playlists) { playlist in playlistLink(playlist) } }
+            if showDownloadedLibrary || showLikedPlaylist {
+                Section("ios-downloaded-library") {
+                    if grid {
+                        LazyVGrid(columns: [GridItem(.flexible(), spacing: Layout.gridSpacing), GridItem(.flexible(), spacing: Layout.gridSpacing)],
+                                  alignment: .leading, spacing: Layout.spacing) {
+                            if showDownloadedLibrary { downloadedLibraryLink(grid: true) }
+                            if showLikedPlaylist { downloadedLikedLink(grid: true) }
+                        }
+                        .listRowSeparator(.hidden)
+                        .listRowInsets(EdgeInsets(top: Layout.compact, leading: Layout.pageMargin, bottom: Layout.compact, trailing: Layout.pageMargin))
+                    } else {
+                        if showDownloadedLibrary { downloadedLibraryLink(grid: false) }
+                        if showLikedPlaylist { downloadedLikedLink(grid: false) }
+                    }
+                }
+            }
+            if !playlists.isEmpty {
+                Section("ios-playlists") {
+                    if grid { CollectionGridRows(playlists) { playlist in playlistLink(playlist) } }
+                    else { ForEach(playlists) { playlist in playlistLink(playlist) } }
+                }
+            }
+            if !filteredLocal.isEmpty {
+                Section("ios-on-my-iphone") {
+                    if grid { CollectionGridRows(filteredLocal) { playlist in localPlaylistLink(playlist, grid: true) } }
+                    else { ForEach(filteredLocal) { playlist in localPlaylistLink(playlist, grid: false) } }
+                }
+            }
         }.listStyle(.plain).appNavigationTitle("ios-playlists").collectionSearch(text: $query)
         .toolbar { ToolbarItem(id: "library-collection-options", placement: .topBarTrailing) { CollectionGridMenu(grid: $grid) } }
         .overlay {
-            if playlists.isEmpty {
+            if playlists.isEmpty && !showDownloadedLibrary && !showLikedPlaylist && filteredLocal.isEmpty {
                 ContentUnavailableView("ios-playlists", systemImage: "music.note.list",
                     description: Text("ios-downloaded-playlists-description"))
             }
         }
+    }
+
+    private func downloadedLibraryLink(grid: Bool) -> some View {
+        let title = String(localized: "ios-downloaded-library")
+        let subtitle = String(localized: "ios-songs")
+        let artwork = completed.first { $0.displayArtworkURL != nil }?.displayArtworkURL
+        return NavigationLink {
+            DownloadedCollectionView(title: title, subtitle: subtitle, artwork: artwork, trackIDs: completed.map(\.id))
+                .collectionCoverTransition(id: "downloaded-library", in: coverTransition)
+        } label: {
+            if grid {
+                SquareCard(title: title, subtitle: subtitle, artworkURL: artwork, fillsColumn: true)
+                    .coverSource(id: "downloaded-library", in: coverTransition)
+            } else {
+                DownloadedCollectionLabel(title: title, subtitle: subtitle, artwork: artwork)
+                    .coverSource(id: "downloaded-library", in: coverTransition)
+            }
+        }.buttonStyle(.plain)
+    }
+
+    private func downloadedLikedLink(grid: Bool) -> some View {
+        let title = String(localized: "ios-liked-songs")
+        let subtitle = String(localized: "ios-downloaded")
+        let artwork = downloadedLikedSongs.first { $0.displayArtworkURL != nil }?.displayArtworkURL
+        return NavigationLink {
+            DownloadedCollectionView(title: title, subtitle: subtitle, artwork: artwork, trackIDs: downloadedLikedSongs.map(\.id))
+                .collectionCoverTransition(id: "downloaded-liked", in: coverTransition)
+        } label: {
+            if grid {
+                SquareCard(title: title, subtitle: subtitle, artworkURL: artwork, fillsColumn: true)
+                    .coverSource(id: "downloaded-liked", in: coverTransition)
+            } else {
+                DownloadedCollectionLabel(title: title, subtitle: subtitle, artwork: artwork)
+                    .coverSource(id: "downloaded-liked", in: coverTransition)
+            }
+        }.buttonStyle(.plain)
+    }
+
+    private func localPlaylistLink(_ playlist: LocalPlaylist, grid: Bool) -> some View {
+        let tracks = playlist.tracks(in: availableLocalTracks)
+        let artwork = tracks.first { $0.displayArtworkURL != nil }?.displayArtworkURL
+        return NavigationLink {
+            LocalPlaylistView(playlistID: playlist.id)
+                .collectionCoverTransition(id: "local:" + playlist.id, in: coverTransition)
+        } label: {
+            if grid {
+                SquareCard(title: playlist.title, subtitle: String(localized: "ios-on-my-iphone"), artworkURL: artwork, fillsColumn: true)
+                    .coverSource(id: "local:" + playlist.id, in: coverTransition)
+            } else {
+                LocalPlaylistLabel(playlist: playlist, tracks: tracks)
+                    .coverSource(id: "local:" + playlist.id, in: coverTransition)
+            }
+        }.buttonStyle(.plain)
     }
 
     private func playlistLink(_ playlist: DownloadedPlaylist) -> some View {

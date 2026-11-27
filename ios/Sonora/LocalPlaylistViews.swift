@@ -33,14 +33,20 @@ struct CreateLocalPlaylistView: View {
 /// The same song label appears in playback lists and selection lists; choosing songs never starts audio.
 struct LocalSongsPicker: View {
     @Environment(LibraryStore.self) private var library
+    @Environment(DownloadsStore.self) private var downloads
     @Environment(\.dismiss) private var dismiss
     let excluded: Set<String>
     let add: ([String]) -> Void
     @State private var selected: Set<String> = []
     @State private var query = ""
 
+    private var availableTracks: [MusicTrack] {
+        var seen = Set<String>()
+        return (library.tracks + downloads.completedTracks).filter { seen.insert($0.id).inserted }
+    }
+
     private var tracks: [MusicTrack] {
-        library.tracks.filter { !excluded.contains($0.id) && (query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) || $0.artist.localizedCaseInsensitiveContains(query) || $0.albumTitle?.localizedCaseInsensitiveContains(query) == true) }
+        availableTracks.filter { !excluded.contains($0.id) && (query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) || $0.artist.localizedCaseInsensitiveContains(query) || $0.albumTitle?.localizedCaseInsensitiveContains(query) == true) }
     }
 
     var body: some View {
@@ -55,7 +61,7 @@ struct LocalSongsPicker: View {
             ToolbarItem(placement: .cancellationAction) { Button("ios-cancel") { dismiss() } }
             ToolbarItem(placement: .confirmationAction) {
                 Button("ios-add") {
-                    add(library.tracks.filter { selected.contains($0.id) }.map(\.id))
+                    add(availableTracks.filter { selected.contains($0.id) }.map(\.id))
                     dismiss()
                 }
                 .disabled(selected.isEmpty)
@@ -68,9 +74,14 @@ struct LocalSongsPicker: View {
 struct AddToLocalPlaylistView: View {
     @Environment(LocalLibraryStore.self) private var local
     @Environment(LibraryStore.self) private var library
+    @Environment(DownloadsStore.self) private var downloads
     @Environment(\.dismiss) private var dismiss
     let trackIDs: [String]
     @State private var create = false
+    private var availableTracks: [MusicTrack] {
+        var seen = Set<String>()
+        return (library.tracks + downloads.completedTracks).filter { seen.insert($0.id).inserted }
+    }
 
     var body: some View {
         List {
@@ -79,7 +90,7 @@ struct AddToLocalPlaylistView: View {
             ForEach(local.playlists) { playlist in
                 Button {
                     local.add(trackIDs, to: playlist.id) { dismiss() }
-                } label: { LocalPlaylistLabel(playlist: playlist, tracks: playlist.tracks(in: library.tracks)) }
+                } label: { LocalPlaylistLabel(playlist: playlist, tracks: playlist.tracks(in: availableTracks)) }
                 .disabled(local.isBusy)
             }
             if let error = local.error { Text(error).foregroundStyle(.secondary) }
@@ -116,6 +127,7 @@ struct LocalPlaylistLabel: View {
 struct LocalPlaylistView: View {
     @Environment(LocalLibraryStore.self) private var local
     @Environment(LibraryStore.self) private var library
+    @Environment(DownloadsStore.self) private var downloads
     @Environment(PlaybackController.self) private var playback
     @Environment(\.dismiss) private var dismiss
     let playlistID: String
@@ -127,8 +139,12 @@ struct LocalPlaylistView: View {
     @State private var query = ""
     @State private var showNavigationTitle = false
     @State private var editMode = EditMode.inactive
-    private var tracks: [MusicTrack] { playlist?.tracks(in: library.tracks) ?? [] }
-    private var indexed: [String: MusicTrack] { Dictionary(library.tracks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }) }
+    private var availableTracks: [MusicTrack] {
+        var seen = Set<String>()
+        return (library.tracks + downloads.completedTracks).filter { seen.insert($0.id).inserted }
+    }
+    private var tracks: [MusicTrack] { playlist?.tracks(in: availableTracks) ?? [] }
+    private var indexed: [String: MusicTrack] { Dictionary(availableTracks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }) }
 
     var body: some View {
         let byID = indexed
@@ -259,17 +275,22 @@ struct YouTubePlaylistCreationView: View {
 struct LocalFavoritesView: View {
     @Environment(LocalLibraryStore.self) private var local
     @Environment(LibraryStore.self) private var library
+    @Environment(DownloadsStore.self) private var downloads
     @Environment(PlaybackController.self) private var playback
+    private var availableTracks: [MusicTrack] {
+        var seen = Set<String>()
+        return (library.tracks + downloads.completedTracks).filter { seen.insert($0.id).inserted }
+    }
     private var songs: [MusicTrack] {
-        let indexed = Dictionary(library.tracks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let indexed = Dictionary(availableTracks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return local.favoriteTrackOrder.compactMap { indexed[$0] }
     }
     private var albums: [LocalAlbum] {
-        let indexed = Dictionary(LocalAlbum.collect(library.tracks).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let indexed = Dictionary(LocalAlbum.collect(availableTracks).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return local.favoriteAlbumOrder.compactMap { indexed[$0] }
     }
     private var artists: [String] {
-        let indexed = Dictionary(library.tracks.map { ($0.artist.lowercased(), $0.artist) }, uniquingKeysWith: { first, _ in first })
+        let indexed = Dictionary(availableTracks.map { ($0.artist.lowercased(), $0.artist) }, uniquingKeysWith: { first, _ in first })
         return local.favoriteArtistOrder.compactMap { indexed[$0] }
     }
 

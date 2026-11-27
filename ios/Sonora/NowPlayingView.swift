@@ -1039,7 +1039,7 @@ private struct SystemVolumeSlider: UIViewRepresentable {
 }
 
 /// Native route picker hands AirPlay selection and connection state to iOS.
-private struct AirPlayButton: UIViewRepresentable {
+struct AirPlayButton: UIViewRepresentable {
     func makeUIView(context: Context) -> AVRoutePickerView {
         let view = AVRoutePickerView()
         view.prioritizesVideoDevices = false
@@ -1049,6 +1049,36 @@ private struct AirPlayButton: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
+}
+
+/// Programmatically triggers the system AirPlay and Bluetooth speaker sheet from a widget tap.
+struct RoutePickerLauncher: UIViewRepresentable {
+    @Binding var trigger: Bool
+
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let view = AVRoutePickerView()
+        view.prioritizesVideoDevices = false
+        view.isHidden = false
+        view.alpha = 0.01
+        view.isUserInteractionEnabled = false
+        return view
+    }
+
+    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {
+        guard trigger else { return }
+        DispatchQueue.main.async {
+            trigger = false
+            _ = Self.activateButton(in: uiView)
+        }
+    }
+
+    private static func activateButton(in view: UIView) -> Bool {
+        if let button = view as? UIButton {
+            button.sendActions(for: .touchUpInside)
+            return true
+        }
+        return view.subviews.contains(where: activateButton)
+    }
 }
 
 /// The active presentation contributes its cover bounds; empty transition passes keep the old image.

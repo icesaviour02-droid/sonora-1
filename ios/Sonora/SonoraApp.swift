@@ -1,27 +1,31 @@
 import SwiftUI
 
-/// Native iPhone entry point, independent of the desktop GPUI runtime.
-@main
-struct SonoraApp: App {
-    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @Environment(\.scenePhase) private var scenePhase
-    @State private var account = AccountStore()
-    @State private var library: LibraryStore
-    @State private var localLibrary = LocalLibraryStore()
-    @State private var settings: SettingsStore
-    @State private var downloads: DownloadsStore
-    @State private var playback: PlaybackController
-    @State private var youtube = YouTubeSearch()
-    @State private var catalog = CatalogStore()
-    @State private var fonts = FontLibrary()
-    @State private var appearance = AppearanceStore()
-    @State private var poTokenMinter = PoTokenMinter()
-    @State private var listening = ListeningSession()
+/// Owns the single shared graph of app stores so SwiftUI scenes and background AppIntents use identical instances.
+@MainActor
+final class AppServices {
+    static let shared = AppServices()
 
-    init() {
+    let account: AccountStore
+    let library: LibraryStore
+    let localLibrary: LocalLibraryStore
+    let settings: SettingsStore
+    let downloads: DownloadsStore
+    let playback: PlaybackController
+    let youtube: YouTubeSearch
+    let catalog: CatalogStore
+    let fonts: FontLibrary
+    let appearance: AppearanceStore
+    let poTokenMinter: PoTokenMinter
+    let listening: ListeningSession
+
+    private init() {
         let settings = SettingsStore()
         let downloads = DownloadsStore()
         let library = LibraryStore()
+        let localLibrary = LocalLibraryStore()
+        let account = AccountStore()
+        let catalog = CatalogStore()
+        catalog.downloads = downloads
         let playback = PlaybackController(downloads: downloads, settings: settings)
         #if DEBUG
         // Review launches use the real production toggle, without changing Release preferences.
@@ -29,65 +33,88 @@ struct SonoraApp: App {
             downloads.offlineMode = ProcessInfo.processInfo.arguments.contains("--sonora-review-offline")
         }
         #endif
-        _settings = State(initialValue: settings)
-        _downloads = State(initialValue: downloads)
-        _library = State(initialValue: library)
-        _playback = State(initialValue: playback)
+        self.settings = settings
+        self.downloads = downloads
+        self.library = library
+        self.localLibrary = localLibrary
+        self.account = account
+        self.catalog = catalog
+        self.playback = playback
+        self.youtube = YouTubeSearch()
+        self.fonts = FontLibrary()
+        self.appearance = AppearanceStore()
+        self.poTokenMinter = PoTokenMinter()
+        self.listening = ListeningSession()
+
         WidgetPlayer.library = library
+        WidgetPlayer.localLibrary = localLibrary
         WidgetPlayer.downloads = downloads
         WidgetPlayer.playback = playback
         WidgetPlayer.account = account
+        WidgetPlayer.catalog = catalog
         WidgetPlayer.poTokenMinter = poTokenMinter
     }
+}
+
+/// Native iPhone entry point, independent of the desktop GPUI runtime.
+@main
+struct SonoraApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @Environment(\.scenePhase) private var scenePhase
+    private let services = AppServices.shared
 
     var body: some Scene {
         WindowGroup {
             RootView()
-                .environment(account)
-                .environment(library)
-                .environment(localLibrary)
-                .environment(settings)
-                .environment(playback)
-                .environment(youtube)
-                .environment(downloads)
-                .environment(catalog)
-                .environment(fonts)
-                .environment(listening)
-                .environment(\.appTypeface, settings.typefaceID)
-                .fontDesign(settings.typefaceID == "rounded" ? .rounded : .default)
-                .font(InterfaceTypography.font(.body, typeface: settings.typefaceID))
-                .tint(appearance.color(for: settings.accent))
-                .onChange(of: downloads.artworkRevision) { _, _ in
-                    playback.refreshArtwork()
-                    appearance.updateArtwork(settings.accent == .artwork ? playback.current?.displayArtworkURL : nil)
+                .environment(services.account)
+                .environment(services.library)
+                .environment(services.localLibrary)
+                .environment(services.settings)
+                .environment(services.playback)
+                .environment(services.youtube)
+                .environment(services.downloads)
+                .environment(services.catalog)
+                .environment(services.fonts)
+                .environment(services.listening)
+                .environment(\.appTypeface, services.settings.typefaceID)
+                .fontDesign(services.settings.typefaceID == "rounded" ? .rounded : .default)
+                .font(InterfaceTypography.font(.body, typeface: services.settings.typefaceID))
+                .tint(services.appearance.color(for: services.settings.accent))
+                .onChange(of: services.downloads.artworkRevision) { _, _ in
+                    services.playback.refreshArtwork()
+                    services.appearance.updateArtwork(services.settings.accent == .artwork ? services.playback.current?.displayArtworkURL : nil)
                 }
-                .onChange(of: downloads.isOffline, initial: true) { _, offline in
-                    listening.connectivityChanged(offline: offline, manual: downloads.offlineMode)
-                    playback.connectivityChanged()
-                    poTokenMinter.connectivityChanged()
-                    if !offline { downloads.resumeQueue(); account.retryRestore(); catalog.loadHome(force: true) }
+                .onChange(of: services.downloads.isOffline, initial: true) { _, offline in
+                    services.listening.connectivityChanged(offline: offline, manual: services.downloads.offlineMode)
+                    services.playback.connectivityChanged()
+                    services.poTokenMinter.connectivityChanged()
+                    if !offline {
+                        services.downloads.resumeQueue()
+                        services.account.retryRestore()
+                        services.catalog.loadHome(force: true)
+                    }
                 }
-                .onChange(of: account.revision) { _, _ in listening.leave() }
-                .onChange(of: downloads.offlineMode) { _, manual in
-                    if manual { listening.connectivityChanged(offline: true, manual: true) }
+                .onChange(of: services.account.revision) { _, _ in services.listening.leave() }
+                .onChange(of: services.downloads.offlineMode) { _, manual in
+                    if manual { services.listening.connectivityChanged(offline: true, manual: true) }
                 }
-                .onChange(of: settings.lyricsSources) { _, _ in downloads.resumeQueue() }
-                .onChange(of: settings.audioConfigurationKey, initial: true) { _, _ in playback.applyAudioGain() }
-                .onChange(of: playback.current?.displayArtworkURL, initial: true) { _, url in
-                    appearance.updateArtwork(settings.accent == .artwork ? url : nil)
+                .onChange(of: services.settings.lyricsSources) { _, _ in services.downloads.resumeQueue() }
+                .onChange(of: services.settings.audioConfigurationKey, initial: true) { _, _ in services.playback.applyAudioGain() }
+                .onChange(of: services.playback.current?.displayArtworkURL, initial: true) { _, url in
+                    services.appearance.updateArtwork(services.settings.accent == .artwork ? url : nil)
                 }
-                .onChange(of: settings.accent) { _, accent in
-                    appearance.updateArtwork(accent == .artwork ? playback.current?.displayArtworkURL : nil)
+                .onChange(of: services.settings.accent) { _, accent in
+                    services.appearance.updateArtwork(accent == .artwork ? services.playback.current?.displayArtworkURL : nil)
                 }
                 .task {
-                    poTokenMinter.start()
-                    settings.retryScrobbles()
+                    services.poTokenMinter.start()
+                    services.settings.retryScrobbles()
                 }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active {
-                        downloads.resumeQueue()
-                        settings.retryScrobbles()
-                        account.rotateCookiesIfSignedIn()
+                        services.downloads.resumeQueue()
+                        services.settings.retryScrobbles()
+                        services.account.rotateCookiesIfSignedIn()
                     }
                 }
         }

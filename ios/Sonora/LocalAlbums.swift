@@ -27,11 +27,16 @@ struct LocalAlbum: Identifiable {
 /// Local albums use the same artwork, controls and song rows as provider records.
 struct LocalAlbumView: View {
     @Environment(LibraryStore.self) private var library
+    @Environment(DownloadsStore.self) private var downloads
     @Environment(LocalLibraryStore.self) private var local
     @State private var choosePlaylist = false
     @Environment(PlaybackController.self) private var playback
     let albumID: String
-    private var album: LocalAlbum? { LocalAlbum.collect(library.tracks).first { $0.id == albumID } }
+    private var availableTracks: [MusicTrack] {
+        var seen = Set<String>()
+        return (library.tracks + downloads.completedTracks).filter { seen.insert($0.id).inserted }
+    }
+    private var album: LocalAlbum? { LocalAlbum.collect(availableTracks).first { $0.id == albumID } }
 
     @State private var query = ""
 
@@ -77,10 +82,15 @@ struct LocalAlbumView: View {
 /// Reuses the imported song and album surfaces for a local artist, including favorite controls.
 struct LocalArtistView: View {
     @Environment(LibraryStore.self) private var library
+    @Environment(DownloadsStore.self) private var downloads
     @Environment(LocalLibraryStore.self) private var local
     @Environment(PlaybackController.self) private var playback
     let name: String
-    private var tracks: [MusicTrack] { library.tracks.filter { $0.artist.lowercased() == name.lowercased() } }
+    private var tracks: [MusicTrack] {
+        var seen = Set<String>()
+        return (library.tracks + downloads.completedTracks)
+            .filter { seen.insert($0.id).inserted && $0.artist.lowercased() == name.lowercased() }
+    }
 
     @Namespace private var coverTransition
     @State private var query = ""

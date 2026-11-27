@@ -270,6 +270,26 @@ final class DownloadsStore: NSObject, URLSessionDownloadDelegate {
         } catch { self.error = String(localized: "ios-download-save-error") }
     }
 
+    /// Registers an account playlist on the device and queues any missing tracks for offline playback.
+    func syncAccountPlaylist(id: String, title: String, author: String, artwork: URL?, tracks: [MusicTrack]) {
+        guard error == nil, !tracks.isEmpty else { return }
+        let trackIDs = tracks.filter { $0.youtubeID != nil && $0.available != false }.map(\.id)
+        guard !trackIDs.isEmpty else { return }
+        if let existing = playlists.first(where: { $0.id == id }),
+           existing.title == title, existing.author == author,
+           existing.artworkURL == artwork, existing.trackIDs == trackIDs {
+            if !isOffline { enqueueAll(tracks) }
+            return
+        }
+        let playlist = DownloadedPlaylist(id: id, title: title, author: author, artworkURL: artwork, trackIDs: trackIDs)
+        let updated = playlists.filter { $0.id != id } + [playlist]
+        do {
+            try JSONEncoder().encode(updated).write(to: playlistsURL, options: .atomic)
+            playlists = updated
+            if !isOffline { enqueueAll(tracks) }
+        } catch { self.error = String(localized: "ios-download-save-error") }
+    }
+
     func retry(_ id: String) {
         guard let index = entries.firstIndex(where: { $0.id == id }), entries[index].state == .failed else { return }
         let previous = Self.root.appendingPathComponent(entries[index].filename)

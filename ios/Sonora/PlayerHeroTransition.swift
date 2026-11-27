@@ -55,10 +55,19 @@ import UIKit
         image.contentMode = .scaleAspectFill; image.clipsToBounds = true
         image.isUserInteractionEnabled = false; image.isAccessibilityElement = false; image.alpha = 0
         image.tintColor = expanded.imageView.tintColor
+        image.layer.cornerCurve = .continuous
+        image.layer.masksToBounds = false
         window.addSubview(image); overlay = image
         let link = CADisplayLink(target: ticker, selector: #selector(Ticker.tick(_:)))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
         displayLink = link; link.add(to: .main, forMode: .common)
         update(y: lastY)
+    }
+
+    /// Track live interactive vertical drag so the cover starts smoothly from the exact finger release frame.
+    func drag(y: CGFloat) {
+        guard !opening else { return }
+        lastY = min(height, max(0, y))
     }
 
     /// Start at the visible release frame, rather than waiting for a late threshold and rushing the cover.
@@ -90,20 +99,29 @@ import UIKit
         let start = handoffRect
         let target = targetRect
         guard !target.isEmpty else { return }
-        // The panel already eases out. Blend that progress with a mild size curve so the
-        // cover starts moving on release and spreads its shrink over the whole settle.
         let smooth = progress * progress * (3 - 2 * progress)
-        let eased = opening ? smooth : progress * 0.7 + smooth * 0.3
-        let tangent = min(remaining, max(0, target.midY - start.midY))
-        let bend = progress * (1 - progress) * (1 - progress)
+        let eased = opening ? smooth : progress * 0.72 + smooth * 0.28
         func mix(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * eased }
-        let size = CGSize(width: mix(start.width, target.width), height: mix(start.height, target.height))
-        let center = CGPoint(x: mix(start.midX, target.midX), y: mix(start.midY, target.midY) + tangent * bend)
+        let frame = CGRect(
+            x: mix(start.minX, target.minX),
+            y: mix(start.minY, target.minY),
+            width: mix(start.width, target.width),
+            height: mix(start.height, target.height)
+        )
+        let cornerRadius = mix(expanded.radius, mini.radius)
         CATransaction.begin(); CATransaction.setDisableActions(true)
         overlay.image = expanded.artwork
-        overlay.frame = CGRect(x: center.x - size.width / 2, y: center.y - size.height / 2,
-            width: size.width, height: size.height)
-        overlay.layer.cornerRadius = mix(expanded.radius, mini.radius)
+        overlay.clipsToBounds = true
+        overlay.frame = frame
+        overlay.layer.cornerRadius = cornerRadius
+        overlay.layer.cornerCurve = .continuous
+        overlay.layer.shadowColor = UIColor.black.cgColor
+        overlay.layer.shadowOpacity = Float(mix(CGFloat(expanded.layer.shadowOpacity), CGFloat(mini.layer.shadowOpacity)))
+        overlay.layer.shadowRadius = mix(expanded.layer.shadowRadius, mini.layer.shadowRadius)
+        overlay.layer.shadowOffset = CGSize(
+            width: 0,
+            height: mix(expanded.layer.shadowOffset.height, mini.layer.shadowOffset.height)
+        )
         overlay.alpha = 1; expanded.alpha = 0; mini.alpha = 0
         CATransaction.commit()
         if !handedOff { handedOff = true; record("handoff") }

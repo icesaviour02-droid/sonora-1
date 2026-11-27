@@ -110,6 +110,13 @@ final class PlaybackController {
         }
         observeNotifications()
         configureCommands()
+        if let data = UserDefaults.standard.data(forKey: snapshotKey),
+           let snapshot = try? JSONDecoder().decode(Snapshot.self, from: data) {
+            let items = snapshot.entries ?? (snapshot.tracks ?? []).map { QueuedTrack(track: $0) }
+            if !items.isEmpty && items.allSatisfy({ $0.track.youtubeID != nil }) {
+                restore(from: downloads.completedTracks)
+            }
+        }
     }
 
     deinit {
@@ -933,8 +940,12 @@ final class PlaybackController {
         })
         notifications.append(center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
             let reason = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
-            if reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue {
-                Task { @MainActor in self?.pause() }
+            Task { @MainActor in
+                guard let self else { return }
+                if reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue {
+                    self.pause()
+                }
+                self.publishNowPlaying()
             }
         })
     }

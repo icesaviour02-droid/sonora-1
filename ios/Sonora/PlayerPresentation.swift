@@ -152,8 +152,11 @@ struct PlayerPresentation<Content: View>: UIViewControllerRepresentable {
                     self.record("interactive-cleanup")
                     self.reconcile()
                 }
+                hero?.drag(y: progress * height)
                 driver.update(progress)
-            case .changed: interaction?.update(progress)
+            case .changed:
+                hero?.drag(y: progress * height)
+                interaction?.update(progress)
             case .ended, .cancelled:
                 let velocity = pan.velocity(in: player.view).y
                 let projected = progress + velocity / height * 0.2
@@ -234,11 +237,14 @@ struct PlayerPresentation<Content: View>: UIViewControllerRepresentable {
                 if reduced { surface.alpha = 0 }
                 else { surface.transform = CGAffineTransform(translationX: 0, y: container.bounds.height) }
             }
-            let animation = UIViewPropertyAnimator(duration: transitionDuration(using: context), dampingRatio: 1) {
+            let animations: () -> Void = {
                 if reduced { surface.alpha = self.opening ? 1 : 0 }
                 else { surface.transform = self.opening ? .identity : CGAffineTransform(translationX: 0, y: container.bounds.height) }
                 surface.layer.cornerRadius = self.opening || reduced ? 0 : Layout.playerDismissRadius
             }
+            let animation = context.isInteractive
+                ? UIViewPropertyAnimator(duration: transitionDuration(using: context), curve: .linear, animations: animations)
+                : UIViewPropertyAnimator(duration: transitionDuration(using: context), dampingRatio: 1, animations: animations)
             animation.addCompletion { _ in
                 let success = !context.transitionWasCancelled
                 surface.transform = .identity; surface.alpha = 1
